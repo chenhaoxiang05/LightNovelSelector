@@ -17,6 +17,14 @@ from .constants import (
 )
 
 _ROMAN_NUMERAL_PATTERN = r"[IVXLCDMivxlcdm]{1,8}"
+# Keep compact numeric releases such as SeriesVol02. Roman numerals need a
+# standalone marker and a complete canonical numeral (Book Club is a title).
+_LATIN_MARKER = r"(?:vol(?:ume)?|book|v)"
+_CANONICAL_ROMAN = r"(?=[IVXLCDM])(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})"
+_LATIN_VOLUME_PATTERN = (
+    rf"(?:(?<![a-z])|(?={_LATIN_MARKER}\.?\s*{VOLUME_TOKEN})){_LATIN_MARKER}\.?\s*"
+    rf"({VOLUME_TOKEN}|{_CANONICAL_ROMAN}(?![a-z0-9]))"
+)
 _DISPLAY_PUNCTUATION_TRANSLATION = str.maketrans(
     {
         "‐": "-",
@@ -358,7 +366,7 @@ def _parse_chinese_integer(value: str) -> int | None:
 
 def _roman_integer(value: str) -> int | None:
     text = value.upper()
-    if not text or re.fullmatch(r"[IVXLCDM]+", text) is None:
+    if re.fullmatch(_CANONICAL_ROMAN, text) is None:
         return None
     values = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100, "D": 500, "M": 1000}
     result = 0
@@ -370,28 +378,7 @@ def _roman_integer(value: str) -> int | None:
         else:
             result += current
             previous = current
-    canonical_parts = (
-        (1000, "M"),
-        (900, "CM"),
-        (500, "D"),
-        (400, "CD"),
-        (100, "C"),
-        (90, "XC"),
-        (50, "L"),
-        (40, "XL"),
-        (10, "X"),
-        (9, "IX"),
-        (5, "V"),
-        (4, "IV"),
-        (1, "I"),
-    )
-    remaining = result
-    canonical = []
-    for number, token in canonical_parts:
-        while remaining >= number:
-            canonical.append(token)
-            remaining -= number
-    return result if 0 < result <= 999 and "".join(canonical) == text else None
+    return result
 
 
 def _volume_token_integer(value: str) -> int | None:
@@ -408,7 +395,7 @@ def _volume_token_patterns() -> tuple[str, ...]:
     explicit_token = rf"(?:{VOLUME_TOKEN}|{_ROMAN_NUMERAL_PATTERN})"
     return (
         rf"(?:第\s*)?({explicit_token})\s*[{VOLUME_MARKERS}]",
-        rf"(?:vol(?:ume)?|book|v)\.?\s*({explicit_token})",
+        _LATIN_VOLUME_PATTERN,
         rf"[\(（]\s*({explicit_token})\s*[\)）]",
         rf"(?<!No\.)[\s._\-–—~～]+({VOLUME_TOKEN})(?:\s+.+)?$",
     )
@@ -446,7 +433,7 @@ def extract_series_guess(file_name: str) -> str:
     volume_patterns = [
         rf"^(?P<title>.+?)[\s._\-–—~～]*(?:(?:第\s*)?(?:{VOLUME_TOKEN}|{_ROMAN_NUMERAL_PATTERN})\s*[{VOLUME_MARKERS}].*)$",
         rf"^(?P<title>.+?)[\s._\-–—~～]*(?:[{VOLUME_MARKERS}]\s*{VOLUME_TOKEN}.*)$",
-        rf"^(?P<title>.+?)[\s._\-–—~～]*(?:(?:vol(?:ume)?|book|v)\.?\s*(?:{VOLUME_TOKEN}|{_ROMAN_NUMERAL_PATTERN}).*)$",
+        rf"^(?P<title>.+?)[\s._\-–—~～]*(?:{_LATIN_VOLUME_PATTERN}.*)$",
         rf"^(?P<title>.+?)[\s._\-–—~～]*[\(（]\s*(?:{VOLUME_TOKEN}|{_ROMAN_NUMERAL_PATTERN})\s*[\)）].*$",
         r"^(?P<title>.+?)[\s._\-–—~～]+(?:[0-9０-９]{1,3})(?:\s+.+)?$",
     ]
@@ -504,12 +491,14 @@ def score_title(query: str, candidate: str) -> float:
                 else:
                     ratio = 0.94
             else:
-                ratio = SequenceMatcher(None, normalized_query, normalized_candidate).ratio()
                 if normalized_query in normalized_candidate or normalized_candidate in normalized_query:
                     containment = min(len(normalized_query), len(normalized_candidate)) / max(
                         len(normalized_query), len(normalized_candidate)
                     )
-                    ratio = max(ratio, 0.78 + containment * 0.2)
+                    # Geometric mean of coverage on each side; one side matches fully.
+                    ratio = min(0.98, containment**0.5)
+                else:
+                    ratio = SequenceMatcher(None, normalized_query, normalized_candidate).ratio()
                 if query_index and candidate_index:
                     ratio = min(ratio, 0.86)
                 elif query_index or candidate_index:
