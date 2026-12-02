@@ -215,16 +215,21 @@ def list_classification_reports(
         candidates.append((canonical, True))
 
     history_truncated = False
-    history_dir = _history_directory(resolved_root, create=False)
-    if history_dir is not None:
-        history_paths: list[Path] = []
-        for inspected, path in enumerate(history_dir.iterdir(), start=1):
-            if inspected > REPORT_HISTORY_SCAN_MAX_ENTRIES:
-                history_truncated = True
-                break
-            if path.name.startswith(REPORT_HISTORY_FILE_PREFIX) and path.suffix.casefold() == ".json":
-                history_paths.append(path)
-        candidates.extend((path, False) for path in sorted(history_paths, reverse=True))
+    history_warning = None
+    history_paths: list[Path] = []
+    try:
+        history_dir = _history_directory(resolved_root, create=False)
+        if history_dir is not None:
+            for inspected, path in enumerate(history_dir.iterdir(), start=1):
+                if inspected > REPORT_HISTORY_SCAN_MAX_ENTRIES:
+                    history_truncated = True
+                    break
+                if path.name.startswith(REPORT_HISTORY_FILE_PREFIX) and path.suffix.casefold() == ".json":
+                    history_paths.append(path)
+    except (OSError, RuntimeError, ValueError) as exc:
+        history_warning = f"无法完整读取分类历史目录：{exc}"
+        history_truncated = True
+    candidates.extend((path, False) for path in sorted(history_paths, reverse=True))
 
     records: list[tuple[datetime, dict[str, Any]]] = []
     seen_ids: set[str] = set()
@@ -263,6 +268,7 @@ def list_classification_reports(
     return {
         "reports": [summary for _, summary in records[:bounded_limit]],
         "total_count": total_count,
+        "warning": history_warning,
         "invalid_count": invalid_count,
         "truncated": history_truncated or total_count > bounded_limit,
     }
