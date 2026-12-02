@@ -48,11 +48,6 @@ def _report_mutex_name(report_path: Path) -> str:
     return f"Local\\LightNovelSelector.ReportExecution.{digest}"
 
 
-def _windows_mutex_error(message: str, *, error_code: int | None = None) -> OSError:
-    error_code = ctypes.get_last_error() if error_code is None else error_code
-    return OSError(error_code, message)
-
-
 @dataclass(slots=True)
 class ReportExecutionLease:
     _handle: int | None
@@ -89,7 +84,7 @@ def try_acquire_report_execution_lease(report_path: Path) -> ReportExecutionLeas
 
     handle = _CREATE_MUTEX_W(None, False, _report_mutex_name(report_path))
     if not handle:
-        raise _windows_mutex_error("无法创建分类报告的跨进程互斥体。")
+        raise OSError(ctypes.get_last_error(), "无法创建分类报告的跨进程互斥体。")
     wait_result = int(_WAIT_FOR_SINGLE_OBJECT(handle, 0))
     if wait_result in {_WAIT_OBJECT_0, _WAIT_ABANDONED}:
         return ReportExecutionLease(_handle=int(handle))
@@ -99,7 +94,7 @@ def try_acquire_report_execution_lease(report_path: Path) -> ReportExecutionLeas
     if wait_result == _WAIT_TIMEOUT:
         return None
     if wait_result == _WAIT_FAILED:
-        raise _windows_mutex_error("无法检查分类报告的跨进程互斥体。", error_code=wait_error)
+        raise OSError(wait_error, "无法检查分类报告的跨进程互斥体。")
     raise OSError(f"分类报告的跨进程互斥体返回未知状态：{wait_result}。")
 
 
