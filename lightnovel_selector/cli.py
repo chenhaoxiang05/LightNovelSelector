@@ -64,6 +64,9 @@ def run_cli(args: argparse.Namespace) -> int:
     print_plan(plans)
     if args.dry_run:
         return 0
+    if not any(plan.will_move for plan in plans):
+        print(f"完成：移动 0 个文件，跳过 {len(plans)} 个文件。")
+        return 0
     report_path = root / REPORT_FILE_NAME
     moved, skipped = execute_classification_plan(
         plans,
@@ -79,8 +82,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="轻小说分类核心命令行工具")
     parser.add_argument("folder", nargs="?", help="要分类的大文件夹")
     parser.add_argument("--sidecar", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--undo-report", help="按 classification_report.json 撤销一次分类移动")
-    parser.add_argument("--dry-run", action="store_true", help="只预览，不移动文件")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--undo-report", help="按 classification_report.json 撤销一次分类移动")
+    mode.add_argument("--dry-run", action="store_true", help="只预览，不移动文件")
     parser.add_argument("--no-network", action="store_true", help="关闭联网识别，只使用本地文件名规则")
     parser.add_argument("--recursive", action="store_true", help="包含子文件夹中的小说文件")
     parser.add_argument("--auto-rename", action="store_true", help="根据电子书内容和在线单卷元数据自动重命名")
