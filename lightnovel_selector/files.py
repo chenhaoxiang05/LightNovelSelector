@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import codecs
 import fnmatch
 import hashlib
 import ipaddress
@@ -183,7 +184,14 @@ def is_image_zip_member(name: str) -> bool:
 
 
 def resolve_zip_member(base_path: str, href: str) -> str:
-    joined = posixpath.normpath(posixpath.join(posixpath.dirname(base_path), href))
+    try:
+        resource = urllib.parse.urlsplit(href)
+    except ValueError:
+        return ""
+    if resource.scheme or resource.netloc or not resource.path:
+        return ""
+    member_path = urllib.parse.unquote(resource.path)
+    joined = posixpath.normpath(posixpath.join(posixpath.dirname(base_path), member_path))
     return joined.lstrip("/")
 
 
@@ -195,12 +203,15 @@ def read_zip_member(
 ) -> bytes | None:
     if max_bytes is not None and max_bytes < 1:
         raise ValueError("max_bytes 必须大于 0。")
-    names = {name.casefold(): name for name in zip_file.namelist()}
-    actual_name = names.get(member_name.casefold())
-    if not actual_name:
-        return None
     try:
-        info = zip_file.getinfo(actual_name)
+        info = zip_file.getinfo(member_name)
+    except KeyError:
+        folded = member_name.casefold()
+        fallback = next((item for item in reversed(zip_file.infolist()) if item.filename.casefold() == folded), None)
+        if fallback is None:
+            return None
+        info = fallback
+    try:
         if max_bytes is not None and info.file_size > max_bytes:
             return None
         with zip_file.open(info) as member:
@@ -297,10 +308,17 @@ def read_epub_cover_bytes(path: Path) -> bytes | None:
     return None
 
 
-def decode_bytes(data: bytes) -> str:
-    for encoding in ("utf-8-sig", "utf-8", "gb18030", "big5", "shift_jis"):
+def decode_bytes(data: bytes, *, final: bool = True) -> str:
+    for markers, encoding in (
+        ((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE), "utf-32"),
+        ((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE), "utf-16"),
+        ((codecs.BOM_UTF8,), "utf-8-sig"),
+    ):
+        if data.startswith(markers):
+            return codecs.getincrementaldecoder(encoding)(errors="replace").decode(data, final=final)
+    for encoding in ("utf-8", "gb18030", "big5", "shift_jis"):
         try:
-            return data.decode(encoding)
+            return codecs.getincrementaldecoder(encoding)().decode(data, final=final)
         except UnicodeDecodeError:
             continue
     return data.decode("utf-8", errors="ignore")
@@ -470,12 +488,13 @@ def read_epub_book_identity(path: Path, fallback: BookIdentity | None = None) ->
 
 
 def read_text_identity_hint(path: Path) -> str | None:
+    sample_size = 16_000
     try:
         with path.open("rb") as file:
-            data = file.read(16000)
+            data = file.read(sample_size + 1)
     except OSError:
         return None
-    text = decode_bytes(data)
+    text = decode_bytes(data[:sample_size], final=len(data) <= sample_size)
     if path.suffix.casefold() in {".html", ".htm"}:
         text = html_to_text(text)
     hint = collapse_spaces(text)

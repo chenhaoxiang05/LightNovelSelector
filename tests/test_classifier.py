@@ -78,6 +78,7 @@ from lightnovel_classifier import (
     try_save_app_settings,
     undo_classification_report,
 )
+from lightnovel_selector.constants import SCAN_CACHE_VERSION
 
 MINIMAL_PNG = (
     b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
@@ -680,7 +681,7 @@ class MovePlanTests(unittest.TestCase):
             cache_path.write_text(
                 json.dumps(
                     {
-                        "version": 1,
+                        "version": SCAN_CACHE_VERSION,
                         "entries": {
                             f"file:{snapshot.device:x}:{snapshot.inode:x}": {
                                 "snapshot": snapshot.to_dict(),
