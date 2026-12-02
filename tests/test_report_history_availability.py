@@ -1,15 +1,17 @@
 """History browsing must keep the current batch accessible when its archive is unavailable."""
 
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import patch
 
 from lightnovel_selector.application import ApplicationService
 from lightnovel_selector.classification import build_classification_plan, execute_classification_plan
-from lightnovel_selector.classification_recovery import library_write_lease
 from lightnovel_selector.constants import REPORT_FILE_NAME, REPORT_HISTORY_ROOT_DIR_NAME
 from lightnovel_selector.models import AppSettings
+from lightnovel_selector.report_execution_lease import try_acquire_report_execution_lease
 from lightnovel_selector.report_history import classification_report_history_directory
 
 
@@ -42,10 +44,29 @@ class HistoryAvailabilityTests(unittest.TestCase):
         self.assertEqual(occupied.read_bytes(), b"occupied")
 
     def test_history_waits_to_archive_until_writer_releases_library(self) -> None:
-        with library_write_lease(self.root):
-            pending = self.service.report_history()
-            self.assertEqual(pending["total_count"], 1)
-            self.assertIsNone(classification_report_history_directory(self.root))
+        acquired = Event()
+        release = Event()
+
+        def hold_writer_lease() -> None:
+            # Acquire only the OS lock, as a writer outside this service's process would.
+            lease = try_acquire_report_execution_lease(self.report_path)
+            assert lease is not None
+            try:
+                acquired.set()
+                release.wait()
+            finally:
+                lease.release()
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            writer = executor.submit(hold_writer_lease)
+            try:
+                self.assertTrue(acquired.wait(timeout=5), "Writer did not acquire the library lease")
+                pending = self.service.report_history()
+                self.assertEqual(pending["total_count"], 1)
+                self.assertIsNone(classification_report_history_directory(self.root))
+            finally:
+                release.set()
+                writer.result(timeout=5)
 
         completed = self.service.report_history()
         self.assertIsNone(completed["warning"])
