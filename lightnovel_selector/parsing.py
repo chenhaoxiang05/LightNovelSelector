@@ -130,6 +130,9 @@ def contains_cjk(value: str) -> bool:
     )
 
 
+_CJK_NOISE_TAG_WORDS = tuple(word for word in NOISE_TAG_WORDS if contains_cjk(word))
+_COMPOUND_RELEASE_TAGS = {"webnovel", "webrip", "webdl", "raws", "scanned"}
+
 _LIGHT_NOVEL_RELEASE_PATTERN = re.compile(
     r"\b(?:ln|light\s*novel|lightnovel)\b(?=\s*(?:第|vol|volume|book|v|\d|$))",
     re.IGNORECASE,
@@ -170,7 +173,9 @@ def is_noise_tag(value: str, *, position: str) -> bool:
         return True
     if tag in NOISE_TAG_WORDS:
         return True
-    if any(word in tag for word in NOISE_TAG_WORDS):
+    if any(word in tag for word in _CJK_NOISE_TAG_WORDS):
+        return True
+    if any(word in NOISE_TAG_WORDS or word in _COMPOUND_RELEASE_TAGS for word in re.findall(r"[a-z]+", tag)):
         return True
     if re.fullmatch(r"(v|vol|volume|book)?\s*[0-9０-９]{1,3}", tag, re.IGNORECASE):
         return position == "trailing"
@@ -237,12 +242,9 @@ def extract_book_lookup_query(file_name: str) -> str:
 
 
 def weak_file_name_query(file_name: str) -> bool:
-    query = normalize_for_match(extract_book_lookup_query(file_name))
-    if not query:
-        return True
-    if query.isdigit():
-        return True
-    return len(query) <= 3
+    title = extract_book_lookup_query(file_name)
+    query = normalize_for_match(title)
+    return len(query) <= 3 or query.isdigit() or _is_volume_label(title)
 
 
 def identity_query_for_path(path: Path, hint: str | None) -> str:
@@ -401,6 +403,10 @@ def _volume_token_patterns() -> tuple[str, ...]:
     )
 
 
+def _is_volume_label(title: str) -> bool:
+    return any(re.fullmatch(pattern, title, flags=re.IGNORECASE) for pattern in _volume_token_patterns())
+
+
 def parse_volume_number(value: str) -> int | None:
     path_value = Path(value)
     raw_text = path_value.stem if path_value.suffix.casefold() in SUPPORTED_EXTENSIONS else value
@@ -429,6 +435,8 @@ def title_has_volume(value: str, volume_number: int | None) -> bool:
 def extract_series_guess(file_name: str) -> str:
     stem = _supported_file_stem(file_name)
     text = extract_book_lookup_query(file_name)
+    if _is_volume_label(text):
+        return text
 
     volume_patterns = [
         rf"^(?P<title>.+?)[\s._\-–—~～]*(?:(?:第\s*)?(?:{VOLUME_TOKEN}|{_ROMAN_NUMERAL_PATTERN})\s*[{VOLUME_MARKERS}].*)$",

@@ -241,7 +241,7 @@ class BangumiProvider(MetadataProvider):
     provider_id = "bangumi"
     display_name = "Bangumi"
     priority = 10
-    cache_version = "2"
+    cache_version = "3"
 
     def resolve_series(self, query: str, *, timeout: float) -> ResolveResult | None:
         items = bangumi_search_items(query, timeout=timeout)
