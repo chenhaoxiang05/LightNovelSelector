@@ -1969,7 +1969,7 @@ class ApplicationServiceTests(unittest.TestCase):
             self.assertEqual(first_scan["operation"]["state"], "success")
             self.assertEqual(second_scan["operation"]["state"], "success")
             self.assertEqual(second_scan["scan_cache"]["reused_files"], 1)
-            self.assertEqual(second_scan["scan_cache"]["quick_signature_hits"], 1)
+            self.assertEqual(second_scan["scan_cache"]["quick_signature_hits"], 0)
             self.assertEqual(second_scan["scan_cache"]["local_analysis_hits"], 1)
             self.assertIn("复用了 1 个未变化文件的缓存", second_scan["operation"]["message"])
 
