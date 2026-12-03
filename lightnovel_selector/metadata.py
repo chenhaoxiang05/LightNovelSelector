@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from urllib.parse import quote, quote_plus
@@ -115,7 +117,7 @@ class SeriesResolver:
 
         if result is None:
             suffix = "（联网失败）" if self.last_network_error else ""
-            result = ResolveResult(
+            return ResolveResult(
                 identity=local_identity,
                 source=f"本地规则{suffix}",
                 confidence=0.55,
@@ -181,7 +183,11 @@ class SeriesResolver:
         query = collapse_spaces(query)
         if not query:
             return None
-        cache_key = self._cache_key("book", query)
+        # Providers rank books using both values. Old query-only entries have no reliable hint.
+        series_name = collapse_spaces(series_name)
+        identity = json.dumps([query, series_name]).encode("ascii")
+        lookup_digest = hashlib.sha256(identity).hexdigest()
+        cache_key = f"book:{self.provider_registry.cache_namespace}:v2:{lookup_digest}"
         cached = self._cache.get(cache_key)
         if cached is not None:
             return BookMetadata(
@@ -201,7 +207,7 @@ class SeriesResolver:
 
         errors: list[str] = []
         for provider in self.provider_registry:
-            if not self._provider_call_allowed(provider, "book", query, errors):
+            if not self._provider_call_allowed(provider, "book", lookup_digest, errors):
                 continue
             try:
                 raw_metadata = provider.resolve_book(
@@ -210,7 +216,7 @@ class SeriesResolver:
                     timeout=self.timeout,
                 )
                 if raw_metadata is None:
-                    self.reliability.record_no_result(provider.provider_id, "book", query)
+                    self.reliability.record_no_result(provider.provider_id, "book", lookup_digest)
                     continue
                 metadata = normalize_provider_book_metadata(
                     provider,
