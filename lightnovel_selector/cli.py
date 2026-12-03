@@ -7,13 +7,23 @@ from pathlib import Path
 
 from .classification import (
     build_classification_plan,
+    classification_report_root,
     execute_classification_plan,
+    load_classification_report,
     plan_status_label,
     undo_classification_report,
 )
+from .classification_recovery import library_write_lease
+from .classification_reporting import read_report_under_lease
 from .constants import REPORT_FILE_NAME
 from .corrections import RecognitionCorrectionMemory
 from .models import ClassificationPlan
+from .report_history import (
+    archive_classification_report,
+    mark_classification_report_undone,
+    resolve_classification_report,
+)
+from .report_ids import is_valid_execution_id
 from .scan_cache import PersistentScanCache
 from .storage import load_app_settings
 
@@ -34,7 +44,7 @@ def print_plan(plans: list[ClassificationPlan]) -> None:
 
 
 def run_cli(args: argparse.Namespace) -> int:
-    root = Path(args.folder)
+    root = Path(args.folder).expanduser().resolve()
     settings = load_app_settings()
     scan_cache: PersistentScanCache | None = None
     correction_memory = RecognitionCorrectionMemory()
@@ -68,13 +78,53 @@ def run_cli(args: argparse.Namespace) -> int:
         print(f"完成：移动 0 个文件，跳过 {len(plans)} 个文件。")
         return 0
     report_path = root / REPORT_FILE_NAME
-    moved, skipped = execute_classification_plan(
-        plans,
-        progress=None if args.quiet else print,
-        report_path=report_path,
-    )
+    with library_write_lease(root) as lease:
+        if report_path.is_symlink():
+            raise ValueError("分类报告不能是符号链接。")
+        if report_path.exists():
+            previous = read_report_under_lease(report_path, root)
+            archive_classification_report(report_path, _report=previous)
+        moved, skipped = execute_classification_plan(
+            plans,
+            progress=None if args.quiet else print,
+            report_path=report_path,
+            _lease=lease,
+        )
+        try:
+            archive_classification_report(report_path)
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f"警告：分类报告已保留，但历史归档失败：{exc}", file=sys.stderr)
     print(f"完成：移动 {moved} 个文件，跳过 {skipped} 个文件。")
     print(f"报告：{report_path}")
+    return 0
+
+
+def run_undo(report_path: Path, *, quiet: bool) -> int:
+    report_path = report_path.expanduser().resolve()
+    report = load_classification_report(report_path, recover_pending=False)
+    root = classification_report_root(report, report_path)
+    execution_id = report.get("execution_id")
+    with library_write_lease(root) as lease:
+        # The latest report and its archive describe the same batch. Prefer the
+        # current copy so recording the outcome updates both, as in the desktop UI.
+        if report_path.parent != root and is_valid_execution_id(execution_id):
+            try:
+                report_path = resolve_classification_report(root, execution_id)
+            except FileNotFoundError:
+                pass  # A user-supplied copy can have a nonstandard name.
+        restored, skipped = undo_classification_report(
+            report_path,
+            expected_execution_id=execution_id,
+            progress=None if quiet else print,
+            _lease=lease,
+        )
+        try:
+            mark_classification_report_undone(report_path, restored=restored, skipped=skipped)
+            if report_path == root / REPORT_FILE_NAME:
+                archive_classification_report(report_path)
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f"警告：文件已恢复，但报告状态未能完整更新：{exc}", file=sys.stderr)
+    print(f"撤销完成：恢复 {restored} 个文件，跳过 {skipped} 个文件。")
     return 0
 
 
@@ -105,14 +155,13 @@ def main(argv: list[str] | None = None) -> int:
         from .sidecar import SidecarServer
 
         return SidecarServer().serve_forever()
-    if args.undo_report:
-        restored, skipped = undo_classification_report(
-            Path(args.undo_report),
-            progress=None if args.quiet else print,
-        )
-        print(f"撤销完成：恢复 {restored} 个文件，跳过 {skipped} 个文件。")
-        return 0
-    if args.folder:
-        return run_cli(args)
+    try:
+        if args.undo_report:
+            return run_undo(Path(args.undo_report), quiet=args.quiet)
+        if args.folder:
+            return run_cli(args)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"操作失败：{exc}", file=sys.stderr)
+        return 1
     print("未提供分类目录。可加 --help 查看命令行用法，或打开本平台的桌面版。", file=sys.stderr)
     return 2
