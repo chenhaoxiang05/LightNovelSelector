@@ -63,12 +63,14 @@ class ReportHistory(tk.Toplevel):
         bottom.columnconfigure(0, weight=1)
         self.status = tk.StringVar(value="正在读取整理历史…")
         ttk.Label(bottom, textvariable=self.status, wraplength=360).grid(row=0, column=0, sticky="w")
+        self.reload_button = ttk.Button(bottom, text="刷新历史", command=self.reload)
+        self.reload_button.grid(row=0, column=1)
         self.undo = ttk.Button(bottom, text="撤销所选批次…", command=self.confirm_undo, state="disabled")
-        self.undo.grid(row=0, column=1, padx=6)
-        ttk.Button(bottom, text="关闭", command=self.close).grid(row=0, column=2)
-        self.read(self.service.report_history, self.loaded)
+        self.undo.grid(row=0, column=2, padx=6)
+        ttk.Button(bottom, text="关闭", command=self.close).grid(row=0, column=3)
+        self.reload()
 
-    def read(self, action, completed):
+    def read(self, action, completed, failed):
         # Only the Tk thread interacts with widgets. Rapid selections coalesce to the latest job.
         if self.timer is not None:
             self.after_cancel(self.timer)
@@ -84,13 +86,24 @@ class ReportHistory(tk.Toplevel):
             try:
                 result = self.read_job.result()
             except (ValueError, OSError, RuntimeError) as error:
-                self.status.set(f"报告读取失败：{error}")
+                failed(f"报告读取失败：{error}")
                 return
             completed(result)
 
         self.timer = self.after(20, check)
 
-    def loaded(self, history):
+    def reload(self):
+        if self.closing:
+            return
+        selection = self.rows.selection()
+        self.records.clear()
+        self.rows.delete(*self.rows.get_children())
+        self.undo.state(["disabled"])
+        self.set_items("")
+        self.status.set("正在读取整理历史…")
+        self.read(self.service.report_history, lambda history: self.loaded(history, selection), self.status.set)
+
+    def loaded(self, history, selection):
         for record in history["reports"]:
             key = record["report_id"]
             self.records[key] = record
@@ -114,7 +127,9 @@ class ReportHistory(tk.Toplevel):
             hints.append(history["warning"])
         self.status.set(" · ".join(hints))
         if self.records:
-            self.rows.selection_set(next(iter(self.records)))
+            self.rows.selection_set(
+                selection[0] if selection and selection[0] in self.records else next(iter(self.records))
+            )
 
     def set_items(self, text):
         self.items.configure(state="normal")
@@ -136,17 +151,27 @@ class ReportHistory(tk.Toplevel):
         def show(report):
             if self.rows.selection() != (key,):
                 return
-            lines = [
-                f"{item['source_path']}\n    → {item['actual_target_path'] or item['target_path']}"
-                for item in report["items"]
-            ]
+            lines = []
+            for item in report["items"]:
+                outcome = {"moved": "已移动", "skipped": "已跳过"}.get(item["operation"], "未记录操作")
+                lines.append(f"{outcome}　{item['source_path']}")
+                if item["actual_target_path"]:
+                    lines.append(f"    实际目标　{item['actual_target_path']}")
+                elif item["target_path"] and item["target_path"] != item["source_path"]:
+                    lines.append(f"    计划目标　{item['target_path']}")
+                if item["note"]:
+                    lines.append(f"    {item['note']}")
             if report["items_truncated"]:
                 lines.append(f"报告共 {report['item_count']} 项，仅展示前 {len(report['items'])} 项。")
             self.set_items("\n".join(lines) or "当前报告没有文件条目。")
             if report["can_undo"]:
                 self.undo.state(["!disabled"])
 
-        self.read(lambda: self.service.report_summary(key), show)
+        def show_error(message):
+            if self.rows.selection() == (key,):
+                self.set_items(message)
+
+        self.read(lambda: self.service.report_summary(key), show, show_error)
 
     def confirm_undo(self):
         if self.undo.instate(["disabled"]) or not self.rows.selection():

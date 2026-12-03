@@ -90,7 +90,7 @@ class ScanMeasurement:
 @dataclass(frozen=True, slots=True)
 class BudgetCheck:
     metric: str
-    value: float
+    value: float | None
     comparison: str
     limit: float
     passed: bool
@@ -150,6 +150,13 @@ def _windows_memory_functions() -> tuple[Any, Any]:
 
 
 def current_working_set_bytes() -> int | None:
+    if sys.platform == "linux":
+        try:
+            resident_pages = int(Path("/proc/self/statm").read_bytes().split()[1])
+            page_size = os.sysconf("SC_PAGE_SIZE")
+        except (OSError, ValueError, IndexError):
+            return None
+        return resident_pages * page_size if resident_pages > 0 and page_size > 0 else None
     if os.name != "nt":
         return None
     counters = _ProcessMemoryCounters()
@@ -298,6 +305,16 @@ def measure_scan(
     )
 
 
+def _combined_peak_mib(cold: ScanMeasurement, warm: ScanMeasurement) -> float | None:
+    if cold.peak_working_set_mib is None or warm.peak_working_set_mib is None:
+        return None
+    return max(cold.peak_working_set_mib, warm.peak_working_set_mib)
+
+
+def _display_peak_mib(value: float | None) -> str:
+    return "未采集完整" if value is None else f"{value:.1f} MiB"
+
+
 def evaluate_budget(
     budget: PerformanceBudget,
     *,
@@ -309,8 +326,7 @@ def evaluate_budget(
     warm_ratio = warm.seconds / cold.seconds if cold.seconds else math.inf
     reused = warm.cache_stats.get("reused_files")
     reuse_ratio = int(reused or 0) / file_count if file_count else 0.0
-    peak_values = [value for value in (cold.peak_working_set_mib, warm.peak_working_set_mib) if value is not None]
-    peak_mib = max(peak_values, default=0.0)
+    peak_mib = _combined_peak_mib(cold, warm)
     return [
         BudgetCheck("file_count", float(file_count), "==", float(budget.file_count), file_count == budget.file_count),
         BudgetCheck(
@@ -346,7 +362,7 @@ def evaluate_budget(
             peak_mib,
             "<=",
             budget.max_peak_working_set_mib,
-            not peak_values or peak_mib <= budget.max_peak_working_set_mib,
+            peak_mib is not None and peak_mib <= budget.max_peak_working_set_mib,
         ),
         BudgetCheck(
             "warm_cache_reuse_ratio",
@@ -387,7 +403,7 @@ def _write_github_summary(report: dict[str, Any]) -> None:
         f"| 冷缓存扫描 | {cold['seconds']:.2f} 秒 |",
         f"| 热缓存扫描 | {warm['seconds']:.2f} 秒 |",
         f"| 取消响应 | {measurements['cancel_latency_seconds']:.3f} 秒 |",
-        f"| 峰值工作集 | {measurements['peak_working_set_mib']:.1f} MiB |",
+        f"| 峰值工作集 | {_display_peak_mib(measurements['peak_working_set_mib'])} |",
         f"| 热缓存复用率 | {measurements['warm_cache_reuse_ratio']:.1%} |",
         f"| 性能预算 | {'通过' if report['passed'] else '失败'} |",
         "",
@@ -430,10 +446,6 @@ def run_benchmark(file_count: int, budget: PerformanceBudget) -> dict[str, Any]:
     )
     warm_ratio = warm.seconds / cold.seconds if cold.seconds else math.inf
     reused = int(warm.cache_stats.get("reused_files") or 0)
-    peak_mib = max(
-        (value for value in (cold.peak_working_set_mib, warm.peak_working_set_mib) if value is not None),
-        default=0.0,
-    )
     return {
         "schema_version": BENCHMARK_SCHEMA_VERSION,
         "recorded_at": datetime.now(tz=timezone.utc).isoformat(timespec="seconds"),
@@ -455,7 +467,7 @@ def run_benchmark(file_count: int, budget: PerformanceBudget) -> dict[str, Any]:
             "warm_scan": asdict(warm),
             "warm_to_cold_ratio": warm_ratio,
             "warm_cache_reuse_ratio": reused / file_count if file_count else 0.0,
-            "peak_working_set_mib": peak_mib,
+            "peak_working_set_mib": _combined_peak_mib(cold, warm),
             "cache_file_bytes": cache_bytes,
         },
         "budget": asdict(budget),
@@ -503,10 +515,13 @@ def main() -> int:
         f"冷扫描 {measurements['cold_scan']['seconds']:.2f}s，"
         f"热扫描 {measurements['warm_scan']['seconds']:.2f}s，"
         f"取消响应 {measurements['cancel_latency_seconds']:.3f}s，"
-        f"峰值工作集 {measurements['peak_working_set_mib']:.1f} MiB。"
+        f"峰值工作集 {_display_peak_mib(measurements['peak_working_set_mib'])}。"
     )
     for check in report["checks"]:
         if not check["passed"]:
+            if check["value"] is None:
+                print(f"指标未采集完整：{check['metric']}。")
+                continue
             print(
                 f"预算超限：{check['metric']}={check['value']:.3f}，要求 {check['comparison']} {check['limit']:.3f}。"
             )
