@@ -97,6 +97,35 @@ class DesktopWorkflowTest(unittest.TestCase):
         self.assertEqual(targets, {names[0]: "修正系列", names[1]: "修正系列", names[2]: "落雪物语"})
         self.assertTrue(all((self.library / name).exists() for name in names))
 
+    def test_refresh_history_after_an_archive_disappears(self):
+        for volume in (1, 2):
+            name = f"青空物语 第{volume}卷.txt"
+            (self.library / name).write_text(name, encoding="utf-8")
+            self.app.scan_button.invoke()
+            self.wait_for(lambda: not self.app.apply.instate(["disabled"]))
+            with patch("linux.app.messagebox.askyesno", return_value=True):
+                self.app.apply.invoke()
+            self.wait_for(lambda: self.app.state["operation"]["state"] == "success")
+        self.app.history.invoke()
+        dialog = next(w for w in self.root.winfo_children() if isinstance(w, ReportHistory))
+        self.addCleanup(dialog.close)
+        self.wait_for(lambda: len(dialog.records) == 2 and not dialog.undo.instate(["disabled"]))
+        current = next(key for key, row in dialog.records.items() if row["is_latest"])
+        archived = next(key for key in dialog.records if key != current)
+        dialog.rows.selection_set(current)
+        self.wait_for(lambda: "第2卷" in dialog.items.get("1.0", "end"))
+        Path(dialog.records[archived]["path"]).unlink()
+        dialog.rows.selection_set(archived)
+        self.wait_for(lambda: dialog.timer is None)
+        self.assertIn("报告读取失败", dialog.items.get("1.0", "end"))
+        self.assertTrue(dialog.undo.instate(["disabled"]))
+
+        dialog.reload_button.invoke()
+        self.wait_for(lambda: list(dialog.records) == [current] and not dialog.undo.instate(["disabled"]))
+        self.assertEqual(dialog.rows.selection(), (current,))
+        self.assertEqual(dialog.status.get(), "1 个整理批次")
+        self.assertIn("第2卷", dialog.items.get("1.0", "end"))
+
     def test_history_explains_a_skipped_duplicate(self):
         names = ["青空物语 第1卷.txt", "青空物语 第2卷.txt"]
         for name in names:
