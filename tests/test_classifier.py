@@ -697,7 +697,7 @@ class MovePlanTests(unittest.TestCase):
             self.assertEqual(cache.stats.entries, 0)
             with (
                 patch(
-                    "lightnovel_selector.scan_cache.write_json_atomic",
+                    "lightnovel_selector.scan_cache.atomic_text_writer",
                     side_effect=OSError("cache is locked"),
                 ),
                 cache,
