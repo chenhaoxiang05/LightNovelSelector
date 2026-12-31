@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+try:
+    from PIL import Image, ImageDraw  # type: ignore[import-not-found]  # Optional artwork tool only.
+except ModuleNotFoundError as exc:
+    raise SystemExit("Redrawing icons requires Pillow in a separate artwork environment. See DEVELOPMENT.md.") from exc
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSET_DIR = ROOT / "native" / "LightNovelSelector.WinUI" / "Assets"

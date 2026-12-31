@@ -52,7 +52,8 @@ LightNovelSelector/
 │  └─ performance_budget.json     1 万文件 CI 性能预算
 ├─ tools/
 │  ├─ benchmark_large_library.py  合成大型书库性能与取消基准
-│  ├─ generate_native_assets.py  生成原生应用图标
+│  ├─ generate_native_assets.py  手动重绘应用图标（可选）
+│  ├─ verify_native_assets.py    检查已提交的 PNG 和 ICO 尺寸
 │  ├─ release_assets.py          生成并验证 SBOM、构建信息与校验清单
 │  └─ verify_sidecar.py          验证打包 Sidecar 协议
 ├─ .config/dotnet-tools.json      固定 Microsoft SBOM Tool 版本
