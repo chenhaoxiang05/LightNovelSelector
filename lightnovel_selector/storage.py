@@ -8,8 +8,10 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import IO
 
 from .constants import (
     CUSTOM_RULE_MAX_COUNT,
@@ -300,7 +302,9 @@ def settings_path() -> Path:
     return app_data_dir() / SETTINGS_FILE_NAME
 
 
-def write_json_atomic(path: Path, payload: object) -> None:
+@contextmanager
+def atomic_text_writer(path: Path) -> Iterator[IO[str]]:
+    """Publish UTF-8 text only after the entire write and fsync succeed."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path: Path | None = None
     try:
@@ -314,8 +318,7 @@ def write_json_atomic(path: Path, payload: object) -> None:
             delete=False,
         ) as handle:
             temporary_path = Path(handle.name)
-            json.dump(payload, handle, ensure_ascii=False, indent=2)
-            handle.write("\n")
+            yield handle.file
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary_path, path)
@@ -325,6 +328,12 @@ def write_json_atomic(path: Path, payload: object) -> None:
                 temporary_path.unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+def write_json_atomic(path: Path, payload: object) -> None:
+    with atomic_text_writer(path) as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
 
 
 def write_json_lines_exclusive(path: Path, payloads: Iterable[object]) -> None:

@@ -161,7 +161,7 @@ C# 测试会通过 `PythonSidecarClientTests` 启动真实 Sidecar 并强制结�
 `build_exe.bat` 指向相同入口。实际实现位于 `scripts\windows\build_winui.ps1`，共十一步：
 
 1. 安装固定版本的开发依赖。
-2. 还原仓库固定的 SBOM 工具并生成原生图标。
+2. 还原仓库固定的 SBOM 工具并校验版本库内的 PNG 和 ICO 资源。
 3. 生成 `LightNovelSelector.Sidecar.exe`。
 4. 使用独立 Python 工具验证 `ping` / `shutdown` 协议。
 5. 执行 Python 测试、类型检查、静态安全扫描和依赖漏洞审计。
@@ -257,3 +257,11 @@ Windows App SDK 自包含发布会携带 WinUI 控件的 `.mui` 本地化资源�
 - 正式 Release 从 `main` 创建；旧架构使用 `legacy/*` 分支和不可变标签归档。
 
 GitHub Actions 会在 Windows 上执行 Python 检查、C# 测试和 WinUI 构建；CodeQL 分析 Python 与 C#。GitHub Actions 均固定到完整提交 SHA，NuGet 使用已提交的锁文件。
+
+## 维护 Windows 图标
+
+常规开发、测试和发布直接使用 `native/LightNovelSelector.WinUI/Assets` 中的图标，无需安装 Pillow。
+运行 `python tools/verify_native_assets.py` 可检查 PNG 尺寸和 ICO 内的各档图标。
+
+仅在重绘图标时，使用独立的美术工具环境。确认该环境的 Pillow 版本通过依赖审计后，
+运行 `python tools/generate_native_assets.py`，检查图标外观并将变动的资源一同提交。

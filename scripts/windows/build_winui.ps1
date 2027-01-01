@@ -367,9 +367,9 @@ if (-not $SkipDependencyInstall) {
     Invoke-External -FilePath $python -Arguments @("-m", "pip", "install", "--disable-pip-version-check", "-r", (Join-Path $ProjectRoot "requirements-dev.txt"))
 }
 
-Write-Host "[2/11] Restoring release tools and generating native assets..."
+Write-Host "[2/11] Restoring release tools and checking committed native assets..."
 Invoke-External -FilePath $dotnet -Arguments @("tool", "restore")
-Invoke-External -FilePath $python -Arguments @((Join-Path $ProjectRoot "tools\generate_native_assets.py"))
+Invoke-External -FilePath $python -Arguments @((Join-Path $ProjectRoot "tools\verify_native_assets.py"))
 
 $sidecarOutput = New-SafeBuildDirectory -Path (Join-Path $BuildRoot "native-sidecar") -Parent $BuildRoot
 $pyInstallerWork = New-SafeBuildDirectory -Path (Join-Path $BuildRoot "pyinstaller-sidecar") -Parent $BuildRoot

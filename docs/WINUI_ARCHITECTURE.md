@@ -282,7 +282,7 @@ WinUI 只把列表返回的执行编号传给 `get_report` 和 `start_undo`，�
 
 `build_winui.bat` 使用受路径保护的 PowerShell 流水线生成可信发布资产：
 
-1. 安装固定依赖，还原仓库固定版本的 Microsoft SBOM Tool，并生成原生图标资源。
+1. 安装固定依赖，还原仓库固定版本的 Microsoft SBOM Tool，并校验仓库中的原生图标资源。
 2. PyInstaller 将 `lightnovel_sidecar.py` 冻结为单文件 Sidecar，再执行真实 JSON Lines 协议验证。
 3. 运行 Python 测试、静态检查、安全审计、依赖审计和 C# 单元测试。
 4. `dotnet publish` 以 `win-x64` 自包含方式发布 WinUI，项目文件同时复制冻结 Sidecar。

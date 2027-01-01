@@ -22,10 +22,10 @@ from .constants import (
 from .models import BookIdentity
 from .storage import (
     app_data_dir,
+    atomic_text_writer,
     book_identity_from_dict,
     book_identity_to_dict,
     read_json_bounded,
-    write_json_atomic,
 )
 
 _GET_FILE_INFORMATION_BY_HANDLE_EX: Any = None
@@ -279,16 +279,17 @@ class PersistentScanCache:
         if snapshot is None or not snapshot.cacheable:
             return None
         last_used_at = value.get("last_used_at")
-        if (
-            isinstance(last_used_at, bool)
-            or not isinstance(last_used_at, (int, float))
-            or not math.isfinite(float(last_used_at))
-            or float(last_used_at) <= 0
-        ):
+        if isinstance(last_used_at, bool) or not isinstance(last_used_at, (int, float)):
+            return None
+        try:
+            timestamp = float(last_used_at)
+        except OverflowError:
+            return None
+        if not math.isfinite(timestamp) or timestamp <= 0:
             return None
         result: dict[str, object] = {
             "snapshot": snapshot.to_dict(),
-            "last_used_at": float(last_used_at),
+            "last_used_at": timestamp,
         }
         quick_signature = value.get("quick_signature")
         if _valid_fingerprint(quick_signature, size=snapshot.size):
@@ -490,46 +491,51 @@ class PersistentScanCache:
                     }
                 )
 
-    def _payload_for_save(self) -> dict[str, object]:
+    def _write_bounded_entries(self) -> dict[str, dict[str, object]]:
+        """Stream the most recently used prefix without serializing the whole library."""
         ordered = sorted(
             self._entries.items(),
-            key=lambda item: float(cast(int | float, item[1].get("last_used_at") or 0)),
+            key=lambda item: float(cast(int | float, item[1]["last_used_at"])),
             reverse=True,
-        )[:SCAN_CACHE_MAX_ENTRIES]
+        )
+        header = '{"version":' + str(SCAN_CACHE_VERSION) + ',"entries":{'
+        footer = "}}\n"
+        remaining = SCAN_CACHE_MAX_BYTES - len(header) - len(footer)  # ASCII envelope
+        if remaining < 0:
+            raise OSError("扫描缓存大小上限不足以保存空缓存。")
 
-        def payload(count: int) -> dict[str, object]:
-            return {
-                "version": SCAN_CACHE_VERSION,
-                "entries": dict(ordered[:count]),
-            }
-
-        def encoded_size(value: dict[str, object]) -> int:
-            return len((json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
-
-        if encoded_size(payload(len(ordered))) <= SCAN_CACHE_MAX_BYTES:
-            return payload(len(ordered))
-        low = 0
-        high = len(ordered)
-        while low < high:
-            middle = (low + high + 1) // 2
-            if encoded_size(payload(middle)) <= SCAN_CACHE_MAX_BYTES:
-                low = middle
-            else:
-                high = middle - 1
-        return payload(low)
+        encoder = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
+        kept: dict[str, dict[str, object]] = {}
+        with atomic_text_writer(self.path) as handle:
+            handle.write(header)
+            for key, entry in ordered:
+                if len(kept) >= SCAN_CACHE_MAX_ENTRIES:
+                    break
+                chunk = ("," if kept else "") + encoder.encode(key) + ":" + encoder.encode(entry)
+                # Escaped surrogate code points can occur in local filenames.
+                try:
+                    size = len(chunk.encode("utf-8"))
+                except UnicodeEncodeError:
+                    chunk = chunk.encode("utf-8", errors="backslashreplace").decode("utf-8")
+                    size = len(chunk.encode("utf-8"))
+                if size > remaining:
+                    break
+                handle.write(chunk)
+                remaining -= size
+                kept[key] = entry
+            handle.write(footer)
+        return kept
 
     def flush(self) -> OSError | None:
         with self._lock:
             if not self._dirty:
                 return self.last_save_error
-            payload = self._payload_for_save()
             try:
-                write_json_atomic(self.path, payload)
+                kept = self._write_bounded_entries()
             except OSError as exc:
                 self.last_save_error = exc
                 return exc
-            entries = payload.get("entries")
-            self._entries = dict(entries) if isinstance(entries, dict) else {}
+            self._entries = kept
             self._dirty = False
             self.last_save_error = None
             return None
