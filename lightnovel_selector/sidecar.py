@@ -44,7 +44,7 @@ class SidecarServer:
             "save_settings": self._save_settings,
             "start_scan": lambda params: self._service.start_scan(),
             "cancel_operation": lambda params: self._service.cancel_operation(),
-            "start_apply": lambda params: self._service.start_apply(),
+            "start_apply": self._start_apply,
             "start_undo": self._start_undo,
             "edit_plan": self._edit_plan,
             "edit_plans": self._edit_plans,
@@ -117,6 +117,9 @@ class SidecarServer:
             self._integer(params, "index"),
             expected_plans_revision=self._optional_integer(params, "plans_revision"),
         )
+
+    def _start_apply(self, params: dict[str, Any]) -> dict[str, Any]:
+        return self._service.start_apply(expected_plans_revision=self._optional_integer(params, "plans_revision"))
 
     def _start_undo(self, params: dict[str, Any]) -> dict[str, Any]:
         return self._service.start_undo(

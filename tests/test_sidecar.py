@@ -46,6 +46,9 @@ class FakeService:
             "plans_revision": expected_plans_revision,
         }
 
+    def start_apply(self, *, expected_plans_revision: int | None = None) -> dict:
+        return {"revision": expected_plans_revision}
+
     def start_undo(self, report_id: str | None = None) -> dict:
         return {"report_id": report_id}
 
@@ -78,6 +81,20 @@ class SidecarProtocolTests(unittest.TestCase):
         self.assertEqual(responses[0]["result"]["protocol_version"], PROTOCOL_VERSION)
         self.assertEqual(responses[1]["result"], {"log_cursor": 7, "plans_revision": 3})
         self.assertEqual(responses[2], {"id": 2, "ok": True, "result": {"accepted": True}})
+
+    def test_apply_forwards_revision_and_rejects_invalid_values_without_breaking_legacy_calls(self) -> None:
+        responses = self.run_server(
+            '{"id":1,"method":"start_apply","params":{"plans_revision":7}}',
+            '{"id":2,"method":"start_apply","params":{"plans_revision":false}}',
+            '{"id":3,"method":"start_apply","params":{"plans_revision":"7"}}',
+            '{"id":4,"method":"start_apply","params":{"plans_revision":null}}',
+            '{"id":5,"method":"start_apply"}',
+            '{"id":6,"method":"shutdown"}',
+        )
+        self.assertEqual(responses[0]["result"], {"revision": 7})
+        for response in responses[1:4]:
+            self.assertEqual(response["error"]["type"], "ProtocolError")
+        self.assertEqual(responses[4]["result"], {"revision": None})
 
     def test_invalid_json_and_unknown_method_return_structured_errors(self) -> None:
         responses = self.run_server(

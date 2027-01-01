@@ -47,6 +47,17 @@ enum StatusFilter: String, CaseIterable, Identifiable {
     }
 }
 
+struct ApplyConfirmation {
+    let revision: Int
+    let folder: String
+    let total, movable, hidden: Int
+
+    var message: String {
+        let warning = hidden > 0 ? "其中 \(hidden) 个待移动文件未在当前列表显示。" : ""
+        return "目录：\(folder)\n完整预览共 \(total) 项，将移动 \(movable) 个文件。\(warning)搜索和筛选只影响显示范围。"
+    }
+}
+
 struct Batch: Identifiable {
     let id, date, status: String
     let moved, skipped, errors: Int
@@ -110,6 +121,15 @@ final class LibraryModel {
     var idle: Bool { connected && !sending && !operation.running }
     var movableCount = 0
     var settingsNetwork: Bool { settings["use_network"] as? Bool ?? true }
+
+    func prepareApply() -> ApplyConfirmation {
+        ApplyConfirmation(revision: revision, folder: folder, total: plans.count, movable: movableCount,
+                          hidden: movableCount - visibleRows.lazy.filter(\.willMove).count)
+    }
+
+    func apply(_ confirmation: ApplyConfirmation) async {
+        await command("start_apply", ["plans_revision": confirmation.revision])
+    }
 
     private func updateVisibleRows() {
         let query = self.query

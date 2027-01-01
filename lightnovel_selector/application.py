@@ -672,8 +672,10 @@ class ApplicationService:
             self.operation["can_cancel"] = False
         return {"cancelled": True, "state": self.snapshot()}
 
-    def start_apply(self) -> dict[str, Any]:
+    def start_apply(self, *, expected_plans_revision: int | None = None) -> dict[str, Any]:
         with self._lock:
+            if expected_plans_revision is not None and expected_plans_revision != self.plans_revision:
+                raise RuntimeError("分类预览已变化，请重新核对并确认整理。")
             if self.folder is None:
                 raise ValueError("请先选择目录并扫描。")
             movable = sum(plan.will_move for plan in self.plans)

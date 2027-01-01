@@ -171,6 +171,7 @@ public sealed partial class MainPage
 
     private async void OnApplyClick(object sender, RoutedEventArgs e)
     {
+        var revision = _plansRevision;
         var movable = Plans.Count(plan => plan.WillMove);
         if (movable == 0)
         {
@@ -178,14 +179,16 @@ public sealed partial class MainPage
             return;
         }
 
+        var hidden = movable - VisiblePlans.Count(plan => plan.WillMove);
+        var warning = hidden > 0 ? $"其中 {hidden} 个待移动文件未在当前列表显示。" : "";
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "确认整理这些文件？",
-            Content = $"将移动 {movable} 个文件。分类报告会保存在所选目录中，请保留原位置，以便之后安全撤销。",
+            Title = "确认整理全部预览？",
+            Content = $"将按完整预览移动 {movable} 个文件。{warning}分类报告会保存在所选目录中，请保留报告以便撤销。",
             PrimaryButtonText = "开始整理",
             CloseButtonText = "返回检查",
-            DefaultButton = ContentDialogButton.Primary,
+            DefaultButton = hidden > 0 ? ContentDialogButton.Close : ContentDialogButton.Primary,
         };
         if (await ShowManagedDialogAsync(dialog) != ContentDialogResult.Primary)
         {
@@ -194,7 +197,7 @@ public sealed partial class MainPage
 
         try
         {
-            var snapshot = await _sidecar.StartApplyAsync();
+            var snapshot = await _sidecar.StartApplyAsync(revision);
             ApplySnapshot(snapshot);
             ShowToast("正在整理文件，请保持窗口开启。", ToastKind.Info);
         }
@@ -234,7 +237,7 @@ public sealed partial class MainPage
         {
             XamlRoot = XamlRoot,
             Title = title,
-            Content = $"软件会重新校验{scope}的目录、路径和当前文件状态，再恢复仍可安全撤销的移动；原位置已有同名文件时会跳过。",
+            Content = $"软件会先核对{scope}的路径和文件状态。已恢复的文件会跳过。若原位置与目标位置都有文件，撤销将停止，已有文件不会被覆盖。",
             PrimaryButtonText = "开始撤销",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close,

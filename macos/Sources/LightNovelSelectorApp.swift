@@ -55,7 +55,7 @@ private struct Workspace: View {
     @ViewState private var selection: Int?
     @ViewState private var editing: EditSelection?
     @ViewState private var viewing: Batch?
-    @ViewState private var confirmingApply = false
+    @ViewState private var pendingApply: ApplyConfirmation?
     @ViewState private var pendingUndo: Batch?
 
     private var selected: PreviewFile? {
@@ -122,12 +122,11 @@ private struct Workspace: View {
         .onChange(of: model.statusFilter) { _, _ in selection = nil }
         .sheet(item: $editing) { EditFileView(model: model, item: $0) }
         .sheet(item: $viewing) { ReportView(model: model, batch: $0) }
-        .alert("确认整理整个预览？", isPresented: $confirmingApply) {
+        .alert("确认整理整个预览？", isPresented: Binding(get: { pendingApply != nil },
+                    set: { if !$0 { pendingApply = nil } }), presenting: pendingApply) { confirmation in
             Button("取消", role: .cancel) {}
-            Button("移动 \(model.movableCount) 个文件") { Task { await model.command("start_apply") } }
-        } message: {
-            Text("目录：\(model.folder)\n完整预览共 \(model.plans.count) 项。搜索和筛选只影响显示范围。")
-        }
+            Button("移动 \(confirmation.movable) 个文件") { Task { await model.apply(confirmation) } }
+        } message: { confirmation in Text(confirmation.message) }
         .alert("撤销这次整理？", isPresented: Binding(get: { pendingUndo != nil },
                     set: { if !$0 { pendingUndo = nil } }), presenting: pendingUndo) { batch in
             Button("取消", role: .cancel) {}
@@ -135,7 +134,7 @@ private struct Workspace: View {
                 Task { await model.command("start_undo", ["report_id": batch.id]) }
             }
         } message: { batch in
-            Text("核心将核对文件状态，再恢复这个批次中移动的 \(batch.moved) 个文件。")
+            Text("将核对本批次移动的 \(batch.moved) 个文件。已恢复的会跳过。若原位置与目标位置都有文件，撤销将停止，已有文件不会被覆盖。")
         }
         .alert("轻小说整理", isPresented: Binding(get: { model.notice != nil },
                 set: { if !$0 { model.notice = nil } })) {
@@ -211,7 +210,7 @@ private struct Workspace: View {
                         HStack(spacing: 10) {
                             Button("查看与修正…") { if let selected { edit(selected) } }
                                 .buttonStyle(.glass).disabled(selected == nil || !model.idle)
-                            Button("确认整理…") { confirmingApply = true }
+                            Button("确认整理…") { pendingApply = model.prepareApply() }
                                 .buttonStyle(.glassProminent).keyboardShortcut(.return, modifiers: .command)
                                 .disabled(!model.idle || model.movableCount == 0)
                         }

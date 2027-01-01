@@ -44,12 +44,26 @@ struct WorkflowTest {
         guard model.visibleRows.map(\.id) == [preview.id] else { throw Failed("Filename search failed") }
         model.query = "测试系列"
         guard model.visibleRows.isEmpty else { throw Failed("Unexpected match before editing") }
+        let oldConfirmation = model.prepareApply()
+        guard oldConfirmation.hidden == 1, oldConfirmation.movable == 1 else {
+            throw Failed("Confirmation omitted a filtered-out move")
+        }
         await model.command("edit_plans", ["index": preview.id, "series_name": "测试系列",
                                            "scope": "single", "plans_revision": model.revision])
         guard model.visibleRows.first?.series == "测试系列", let target = model.plans.first?.target else {
             throw Failed(model.notice ?? "Manual correction failed")
         }
-        await model.command("start_apply")
+        await model.apply(oldConfirmation)
+        guard model.notice?.contains("预览已变化") == true, !model.operation.running,
+              try Data(contentsOf: source) == content, !FileManager.default.fileExists(atPath: target) else {
+            throw Failed("Changed preview accepted an old confirmation")
+        }
+        model.notice = nil
+        let confirmation = model.prepareApply()
+        guard confirmation.hidden == 0, confirmation.movable == 1 else {
+            throw Failed("Visible move counted as hidden")
+        }
+        await model.apply(confirmation)
         try await settle(model)
         guard !FileManager.default.fileExists(atPath: source.path),
               try Data(contentsOf: URL(fileURLWithPath: target)) == content else { throw Failed("Move failed") }
@@ -68,6 +82,6 @@ struct WorkflowTest {
             throw Failed("Undo failed")
         }
         guard model.visibleRows.isEmpty else { throw Failed("Preview remained visible after undo") }
-        print("macOS: connected, previewed offline, filtered, corrected, moved, read history and restored original bytes")
+        print("macOS: previewed offline, filtered, corrected, rejected a stale confirmation, moved and restored original bytes")
     }
 }
