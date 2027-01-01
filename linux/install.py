@@ -62,7 +62,7 @@ def install(source: Path, data_home: Path):
     application = (
         "[Desktop Entry]\nType=Application\nVersion=1.0\n"
         "Name=LightNovelSelector\nGenericName=Light novel organizer\nGenericName[zh_CN]=轻小说整理工具\n"
-        f"Exec=python3 {exec_argument(bundle)}\nIcon={desktop_value(str(icon))}\n"
+        f"Exec={exec_argument(Path(sys.executable))} {exec_argument(bundle)}\nIcon={desktop_value(str(icon))}\n"
         "Terminal=false\nCategories=Utility;FileTools;\nStartupWMClass=LightNovelSelector\n"
     )
     atomic_write(entry, application.encode("utf-8"))

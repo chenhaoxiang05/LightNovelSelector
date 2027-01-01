@@ -139,12 +139,14 @@ class LibraryWindow:
             state="disabled",
             takefocus=True,
         )
-        self.detail_text.grid(row=0, column=0, sticky="ew")
+        self.detail_text.grid(row=0, column=0, rowspan=2, sticky="ew")
         scrollbar = ttk.Scrollbar(info, orient="vertical", command=self.detail_text.yview)
-        scrollbar.grid(row=0, column=1, sticky="ns")
+        scrollbar.grid(row=0, column=1, rowspan=2, sticky="ns")
         self.detail_text.configure(yscrollcommand=scrollbar.set)
-        self.edit_button = ttk.Button(info, text="修正系列…", command=self.edit)
-        self.edit_button.grid(row=0, column=2, padx=(8, 0))
+        self.edit_button = ttk.Button(info, text="修正此文件…", command=self.edit)
+        self.edit_button.grid(row=0, column=2, sticky="ew", padx=(8, 0))
+        self.edit_group_button = ttk.Button(info, text="修正整个系列…", command=lambda: self.edit(group=True))
+        self.edit_group_button.grid(row=1, column=2, sticky="ew", padx=(8, 0))
 
         bottom = ttk.Frame(body)
         bottom.grid(row=7, sticky="ew", pady=(12, 0))
@@ -276,10 +278,9 @@ class LibraryWindow:
 
     def update_edit_button(self):
         row = self.selected()
-        self.enable(
-            self.edit_button,
-            row is not None and row["status"] != "moved" and self.state["operation"]["state"] != "running",
-        )
+        editable = row is not None and row["status"] != "moved" and self.state["operation"]["state"] != "running"
+        self.enable(self.edit_button, editable)
+        self.enable(self.edit_group_button, editable)
 
     def show_detail(self):
         row = self.selected()
@@ -300,19 +301,30 @@ class LibraryWindow:
         self.detail_text.configure(state="disabled")
         self.update_edit_button()
 
-    def edit(self):
+    def edit(self, *, group=False):
         if self.edit_button.instate(["disabled"]):
             return
         row = self.selected()
         revision = self.revision
         name = simpledialog.askstring(
-            "修正系列",
-            f"为「{display(row['file_name'])}」指定系列名",
+            "修正整个系列" if group else "修正此文件",
+            (
+                f"为完整预览中与「{display(row['file_name'])}」同系列的所有文件指定系列名。"
+                "此次修正也包含其他页和筛选隐藏的文件。"
+                if group
+                else f"为「{display(row['file_name'])}」指定系列名"
+            ),
             initialvalue=display(row["series_name"]),
             parent=self.root,
         )
         if name is not None:
-            self.run(self.service.edit_plans, row["index"], name, scope="single", expected_plans_revision=revision)
+            self.run(
+                self.service.edit_plans,
+                row["index"],
+                name,
+                scope="same_series" if group else "single",
+                expected_plans_revision=revision,
+            )
 
     def focus_search(self, _event):
         self.search_entry.focus_set()

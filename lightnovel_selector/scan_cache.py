@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import os
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -30,7 +31,7 @@ from .storage import (
 
 _GET_FILE_INFORMATION_BY_HANDLE_EX: Any = None
 
-if os.name == "nt":
+if sys.platform == "win32":
     import msvcrt
     from ctypes import wintypes
 
@@ -63,6 +64,40 @@ if os.name == "nt":
         wintypes.DWORD,
     ]
     _GET_FILE_INFORMATION_BY_HANDLE_EX.restype = wintypes.BOOL
+
+    def _windows_change_token(file_descriptor: int) -> int | None:
+        try:
+            info = _WindowsFileBasicInfo()
+            handle = wintypes.HANDLE(msvcrt.get_osfhandle(file_descriptor))
+            succeeded = _GET_FILE_INFORMATION_BY_HANDLE_EX(
+                handle,
+                0,
+                ctypes.byref(info),
+                ctypes.sizeof(info),
+            )
+        except (OSError, ValueError):
+            return None
+        return int(info.ChangeTime) if succeeded and info.ChangeTime > 0 else None
+
+    def _windows_file_identity(file_descriptor: int) -> tuple[int, int] | None:
+        try:
+            info = _WindowsFileIdInfo()
+            handle = wintypes.HANDLE(msvcrt.get_osfhandle(file_descriptor))
+            succeeded = _GET_FILE_INFORMATION_BY_HANDLE_EX(
+                handle,
+                18,
+                ctypes.byref(info),
+                ctypes.sizeof(info),
+            )
+        except (OSError, ValueError):
+            return None
+        if not succeeded:
+            return None
+        file_id = int.from_bytes(bytes(info.FileId.Identifier), byteorder="little")
+        volume_serial = int(info.VolumeSerialNumber)
+        if file_id <= 0 or volume_serial <= 0:
+            return None
+        return volume_serial, file_id
 
 
 @dataclass(frozen=True)
@@ -145,49 +180,9 @@ def scan_cache_path() -> Path:
     return app_data_dir() / SCAN_CACHE_FILE_NAME
 
 
-def _windows_change_token(file_descriptor: int) -> int | None:
-    if os.name != "nt" or _GET_FILE_INFORMATION_BY_HANDLE_EX is None:
-        return None
-    try:
-        info = _WindowsFileBasicInfo()
-        handle = wintypes.HANDLE(msvcrt.get_osfhandle(file_descriptor))
-        succeeded = _GET_FILE_INFORMATION_BY_HANDLE_EX(
-            handle,
-            0,
-            ctypes.byref(info),
-            ctypes.sizeof(info),
-        )
-    except (OSError, ValueError):
-        return None
-    return int(info.ChangeTime) if succeeded and info.ChangeTime > 0 else None
-
-
-def _windows_file_identity(file_descriptor: int) -> tuple[int, int] | None:
-    if os.name != "nt" or _GET_FILE_INFORMATION_BY_HANDLE_EX is None:
-        return None
-    try:
-        info = _WindowsFileIdInfo()
-        handle = wintypes.HANDLE(msvcrt.get_osfhandle(file_descriptor))
-        succeeded = _GET_FILE_INFORMATION_BY_HANDLE_EX(
-            handle,
-            18,
-            ctypes.byref(info),
-            ctypes.sizeof(info),
-        )
-    except (OSError, ValueError):
-        return None
-    if not succeeded:
-        return None
-    file_id = int.from_bytes(bytes(info.FileId.Identifier), byteorder="little")
-    volume_serial = int(info.VolumeSerialNumber)
-    if file_id <= 0 or volume_serial <= 0:
-        return None
-    return volume_serial, file_id
-
-
 def capture_open_file_snapshot(handle: BinaryIO) -> FileSnapshot:
     stat = os.fstat(handle.fileno())
-    if os.name == "nt":
+    if sys.platform == "win32":
         change_token = _windows_change_token(handle.fileno())
         file_identity = _windows_file_identity(handle.fileno())
         device, inode = file_identity or (0, 0)

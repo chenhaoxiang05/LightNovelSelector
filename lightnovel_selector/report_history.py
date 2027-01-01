@@ -108,11 +108,17 @@ def _report_count(value: object) -> int:
     return max(0, value)
 
 
+def _validate_report_contents(report: dict) -> None:
+    if not isinstance(report.get("summary"), dict) or not isinstance(report.get("items"), list):
+        raise ValueError("分类报告格式无效：summary 或 items 类型错误。")
+
+
 def _validated_report(root: Path, report_path: Path, *, recover_pending: bool) -> dict[str, Any]:
     resolved_path = report_path.expanduser().resolve()
     report = load_classification_report(resolved_path, recover_pending=recover_pending)
     if classification_report_root(report, resolved_path) != root:
         raise ValueError("分类报告不属于当前所选目录。")
+    _validate_report_contents(report)
     return report
 
 
@@ -126,6 +132,7 @@ def archive_classification_report(report_path: Path, *, _report: dict | None = N
     if not is_valid_execution_id(execution_id):
         raise ValueError("分类报告缺少有效的执行编号，无法归档。")
 
+    _validate_report_contents(report)
     history_dir = _history_directory(root, create=True)
     if history_dir is None:
         raise RuntimeError("无法创建分类历史目录。")
@@ -161,9 +168,7 @@ def _report_summary(
         report_id = "latest"
     else:
         report_id = str(execution_id)
-    summary = report.get("summary")
-    if not isinstance(summary, dict):
-        raise ValueError("分类报告格式无效：summary 必须是对象。")
+    summary = report["summary"]
     timestamp, created_at = _report_timestamp(report, report_path)
     undo_completed_at = report.get("undo_completed_at")
     if not isinstance(undo_completed_at, str) or len(undo_completed_at) > 64:
@@ -215,16 +220,21 @@ def list_classification_reports(
         candidates.append((canonical, True))
 
     history_truncated = False
-    history_dir = _history_directory(resolved_root, create=False)
-    if history_dir is not None:
-        history_paths: list[Path] = []
-        for inspected, path in enumerate(history_dir.iterdir(), start=1):
-            if inspected > REPORT_HISTORY_SCAN_MAX_ENTRIES:
-                history_truncated = True
-                break
-            if path.name.startswith(REPORT_HISTORY_FILE_PREFIX) and path.suffix.casefold() == ".json":
-                history_paths.append(path)
-        candidates.extend((path, False) for path in sorted(history_paths, reverse=True))
+    history_warning = None
+    history_paths: list[Path] = []
+    try:
+        history_dir = _history_directory(resolved_root, create=False)
+        if history_dir is not None:
+            for inspected, path in enumerate(history_dir.iterdir(), start=1):
+                if inspected > REPORT_HISTORY_SCAN_MAX_ENTRIES:
+                    history_truncated = True
+                    break
+                if path.name.startswith(REPORT_HISTORY_FILE_PREFIX) and path.suffix.casefold() == ".json":
+                    history_paths.append(path)
+    except (OSError, RuntimeError, ValueError) as exc:
+        history_warning = f"无法完整读取分类历史目录：{exc}"
+        history_truncated = True
+    candidates.extend((path, False) for path in sorted(history_paths, reverse=True))
 
     records: list[tuple[datetime, dict[str, Any]]] = []
     seen_ids: set[str] = set()
@@ -263,35 +273,48 @@ def list_classification_reports(
     return {
         "reports": [summary for _, summary in records[:bounded_limit]],
         "total_count": total_count,
+        "warning": history_warning,
         "invalid_count": invalid_count,
         "truncated": history_truncated or total_count > bounded_limit,
     }
 
 
 def resolve_classification_report(root: Path, report_id: str | None) -> Path:
-    resolved_root = _resolved_root(root)
-    canonical = resolved_root / REPORT_FILE_NAME
-    if report_id in {None, "", "latest"}:
+    if not report_id or report_id == "latest":
+        canonical = _resolved_root(root) / REPORT_FILE_NAME
         if not canonical.is_file() or canonical.is_symlink():
             raise FileNotFoundError("当前目录没有可用的最新分类报告。")
         return canonical
+    path, _ = load_classification_report_by_id(root, report_id)
+    return path
+
+
+def load_classification_report_by_id(
+    root: Path,
+    report_id: str,
+    *,
+    recover_latest: bool = True,
+) -> tuple[Path, dict]:
+    """Return the same report snapshot whose execution ID was matched."""
+    resolved_root = _resolved_root(root)
+    canonical = resolved_root / REPORT_FILE_NAME
     if not is_valid_execution_id(report_id):
         raise ValueError("分类历史执行编号无效。")
 
     if canonical.is_file() and not canonical.is_symlink():
         try:
-            report = _validated_report(resolved_root, canonical, recover_pending=True)
+            report = _validated_report(resolved_root, canonical, recover_pending=recover_latest)
         except (OSError, ValueError):
             pass
         else:
             if report.get("execution_id") == report_id:
-                return canonical
+                return canonical, report
 
     history_dir = _history_directory(resolved_root, create=False)
     if history_dir is None:
         raise FileNotFoundError("没有找到指定的分类历史报告。")
     matches = sorted(
-        history_dir.glob(f"{REPORT_HISTORY_FILE_PREFIX}*-{report_id}.json"),
+        history_dir.glob(f"{REPORT_HISTORY_FILE_PREFIX}*-{report_id}.[jJ][sS][oO][nN]"),
         reverse=True,
     )
     for path in matches:
@@ -302,7 +325,7 @@ def resolve_classification_report(root: Path, report_id: str | None) -> Path:
         except (OSError, ValueError):
             continue
         if report.get("execution_id") == report_id:
-            return path
+            return path, report
     raise FileNotFoundError("没有找到指定的分类历史报告。")
 
 
@@ -315,6 +338,8 @@ def mark_classification_report_undone(
     resolved_report = report_path.expanduser().resolve()
     report = load_classification_report(resolved_report)
     classification_report_root(report, resolved_report)
+    if restored == 0 and report.get("undo_completed_at") and isinstance(report.get("undo_summary"), dict):
+        return
     report["undo_completed_at"] = datetime.now(tz=timezone.utc).astimezone().isoformat(timespec="seconds")
     report["undo_summary"] = {
         "restored": max(0, int(restored)),

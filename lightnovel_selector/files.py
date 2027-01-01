@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import codecs
 import fnmatch
 import hashlib
 import ipaddress
@@ -13,6 +14,7 @@ import urllib.request
 import zipfile
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from defusedxml import ElementTree
 from defusedxml.common import DefusedXmlException
@@ -52,6 +54,11 @@ from .scan_cache import (
     capture_file_snapshot,
     capture_open_file_snapshot,
 )
+
+if TYPE_CHECKING:
+    # Only the return type is needed here. Runtime parsing uses defusedxml.
+    from xml.etree.ElementTree import Element  # nosec B405
+
 
 _PROXY_SYNTHETIC_NETWORKS = (ipaddress.ip_network("198.18.0.0/15"),)
 _PROXY_SYNTHETIC_DOMAIN_SUFFIXES = (
@@ -183,7 +190,14 @@ def is_image_zip_member(name: str) -> bool:
 
 
 def resolve_zip_member(base_path: str, href: str) -> str:
-    joined = posixpath.normpath(posixpath.join(posixpath.dirname(base_path), href))
+    try:
+        resource = urllib.parse.urlsplit(href)
+    except ValueError:
+        return ""
+    if resource.scheme or resource.netloc or not resource.path:
+        return ""
+    member_path = urllib.parse.unquote(resource.path)
+    joined = posixpath.normpath(posixpath.join(posixpath.dirname(base_path), member_path))
     return joined.lstrip("/")
 
 
@@ -195,12 +209,15 @@ def read_zip_member(
 ) -> bytes | None:
     if max_bytes is not None and max_bytes < 1:
         raise ValueError("max_bytes 必须大于 0。")
-    names = {name.casefold(): name for name in zip_file.namelist()}
-    actual_name = names.get(member_name.casefold())
-    if not actual_name:
-        return None
     try:
-        info = zip_file.getinfo(actual_name)
+        info = zip_file.getinfo(member_name)
+    except KeyError:
+        folded = member_name.casefold()
+        fallback = next((item for item in reversed(zip_file.infolist()) if item.filename.casefold() == folded), None)
+        if fallback is None:
+            return None
+        info = fallback
+    try:
         if max_bytes is not None and info.file_size > max_bytes:
             return None
         with zip_file.open(info) as member:
@@ -297,10 +314,17 @@ def read_epub_cover_bytes(path: Path) -> bytes | None:
     return None
 
 
-def decode_bytes(data: bytes) -> str:
-    for encoding in ("utf-8-sig", "utf-8", "gb18030", "big5", "shift_jis"):
+def decode_bytes(data: bytes, *, final: bool = True) -> str:
+    for markers, encoding in (
+        ((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE), "utf-32"),
+        ((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE), "utf-16"),
+        ((codecs.BOM_UTF8,), "utf-8-sig"),
+    ):
+        if data.startswith(markers):
+            return codecs.getincrementaldecoder(encoding)(errors="replace").decode(data, final=final)
+    for encoding in ("utf-8", "gb18030", "big5", "shift_jis"):
         try:
-            return data.decode(encoding)
+            return codecs.getincrementaldecoder(encoding)().decode(data, final=final)
         except UnicodeDecodeError:
             continue
     return data.decode("utf-8", errors="ignore")
@@ -373,6 +397,56 @@ def read_epub_identity_hint(path: Path) -> str | None:
         return None
 
 
+def _series_position(text: str) -> int | None:
+    try:
+        position = float(text)
+    except ValueError:
+        return None
+    return int(position) if position.is_integer() and 0 <= position <= 999 else None
+
+
+def _epub_series(root: Element) -> tuple[str | None, int | None]:
+    collections: list[tuple[str, str]] = []
+    collection_types: dict[str, str] = {}
+    positions: dict[str, int] = {}
+    calibre_name = None
+    calibre_index = None
+    for element in root.iter():
+        if xml_local_name(element.tag).casefold() != "meta":
+            continue
+        attributes = element.attrib
+        value = collapse_spaces(attributes.get("content") or element.text or "")[:METADATA_TEXT_MAX_CHARS]
+        if not value:
+            continue
+        name = attributes.get("name", "").casefold()
+        prop = attributes.get("property", "").casefold()
+        ref = attributes.get("refines", "")
+        if name == "calibre:series" and calibre_name is None:
+            calibre_name = value
+        elif name == "calibre:series_index":
+            calibre_index = _series_position(value)
+        elif prop == "belongs-to-collection":
+            collections.append((value, attributes.get("id", "")))
+        elif ref.startswith("#") and len(ref) > 1:
+            if prop == "collection-type":
+                collection_types[ref[1:]] = value.casefold()
+            elif prop == "group-position":
+                position = _series_position(value)
+                if position is not None:
+                    positions[ref[1:]] = position
+
+    for collection, key in collections:
+        if collection_types.get(key) == "series":
+            fallback_index = calibre_index if calibre_name in (None, collection) else None
+            return collection, positions.get(key, fallback_index)
+    if calibre_name:
+        return calibre_name, calibre_index
+    for collection, key in collections:
+        if key not in collection_types:
+            return collection, positions.get(key, calibre_index)
+    return None, calibre_index
+
+
 def read_epub_book_identity(path: Path, fallback: BookIdentity | None = None) -> BookIdentity | None:
     fallback = fallback or identity_from_filename(path.name)
     try:
@@ -404,8 +478,6 @@ def read_epub_book_identity(path: Path, fallback: BookIdentity | None = None) ->
             creators: list[str] = []
             languages: list[str] = []
             subjects: list[str] = []
-            series_names: list[str] = []
-            series_index: int | None = None
             for element in opf_root.iter():
                 name = xml_local_name(element.tag).casefold()
                 text = collapse_spaces(element.text or "")
@@ -417,25 +489,9 @@ def read_epub_book_identity(path: Path, fallback: BookIdentity | None = None) ->
                     languages.append(text[:35])
                 elif name == "subject" and text and len(subjects) < IDENTITY_MAX_TAGS * 2:
                     subjects.append(text[:IDENTITY_VALUE_MAX_CHARS])
-                elif name == "meta":
-                    meta_name = str(element.attrib.get("name") or "").casefold()
-                    property_name = str(element.attrib.get("property") or "").casefold()
-                    content = collapse_spaces(str(element.attrib.get("content") or "") or text)[
-                        :METADATA_TEXT_MAX_CHARS
-                    ]
-                    if content and (meta_name == "calibre:series" or property_name == "belongs-to-collection"):
-                        if len(series_names) < 8:
-                            series_names.append(content)
-                    elif meta_name == "calibre:series_index" and content:
-                        try:
-                            numeric_index = float(content)
-                        except ValueError:
-                            numeric_index = -1
-                        if numeric_index.is_integer() and 0 <= numeric_index <= 999:
-                            series_index = int(numeric_index)
 
             title = titles[0] if titles else fallback.title
-            series_name = series_names[0] if series_names else extract_series_guess(title)
+            series_name, series_index = _epub_series(opf_root)
             language = next(
                 (normalized for value in languages if (normalized := normalize_language_code(value)) is not None),
                 fallback.language,
@@ -447,7 +503,7 @@ def read_epub_book_identity(path: Path, fallback: BookIdentity | None = None) ->
                 volume_number = fallback.volume_number
             epub_identity = BookIdentity(
                 title=title,
-                series_name=series_name,
+                series_name=series_name or extract_series_guess(title),
                 authors=normalize_identity_values(
                     creators,
                     limit=IDENTITY_MAX_AUTHORS,
@@ -470,12 +526,13 @@ def read_epub_book_identity(path: Path, fallback: BookIdentity | None = None) ->
 
 
 def read_text_identity_hint(path: Path) -> str | None:
+    sample_size = 16_000
     try:
         with path.open("rb") as file:
-            data = file.read(16000)
+            data = file.read(sample_size + 1)
     except OSError:
         return None
-    text = decode_bytes(data)
+    text = decode_bytes(data[:sample_size], final=len(data) <= sample_size)
     if path.suffix.casefold() in {".html", ".htm"}:
         text = html_to_text(text)
     hint = collapse_spaces(text)
@@ -626,21 +683,28 @@ def find_duplicate_files(
     checkpoint: Callable[[], None] | None = None,
     scan_cache: PersistentScanCache | None = None,
 ) -> dict[Path, Path]:
-    candidates: dict[str, list[Path]] = {}
-    duplicates: dict[Path, Path] = {}
+    size_groups: dict[int, list[Path]] = {}
     for path in paths:
         if checkpoint:
             checkpoint()
         try:
-            signature = file_quick_signature(
-                path,
-                checkpoint=checkpoint,
-                scan_cache=scan_cache,
-            )
+            size = path.stat().st_size
         except OSError:
             continue
-        candidates.setdefault(signature, []).append(path)
+        size_groups.setdefault(size, []).append(path)
 
+    candidates: dict[str, list[Path]] = {}
+    for same_size in size_groups.values():
+        if len(same_size) < 2:
+            continue
+        for path in same_size:
+            try:
+                signature = file_quick_signature(path, checkpoint=checkpoint, scan_cache=scan_cache)
+            except OSError:
+                continue
+            candidates.setdefault(signature, []).append(path)
+
+    duplicates: dict[Path, Path] = {}
     for group in candidates.values():
         if len(group) < 2:
             continue

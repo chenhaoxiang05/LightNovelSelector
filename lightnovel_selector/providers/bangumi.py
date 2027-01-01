@@ -204,12 +204,22 @@ def score_bangumi_item_for_detail(
             max(score_title(series_name, candidate) for candidate in candidates) * 0.92,
         )
 
-    candidate_text = " ".join(candidates)
-    has_volume = title_has_volume(candidate_text, volume_number)
     platform = str(item.get("platform") or "")
 
     if volume_number is not None:
-        if has_volume:
+        series_queries = {extract_series_guess(query)}
+        if series_name:
+            series_queries.add(series_name)
+        if not any(
+            score_title(series, extract_series_guess(title)) >= acceptance_threshold(series)
+            for series in series_queries
+            for title in candidates
+        ):
+            return 0.0
+        volumes = {number for title in candidates if (number := parse_volume_number(title)) is not None}
+        if volumes and volumes != {volume_number}:
+            return 0.0
+        if volumes:
             base += 0.28
         else:
             base -= 0.18
@@ -231,7 +241,7 @@ class BangumiProvider(MetadataProvider):
     provider_id = "bangumi"
     display_name = "Bangumi"
     priority = 10
-    cache_version = "1"
+    cache_version = "3"
 
     def resolve_series(self, query: str, *, timeout: float) -> ResolveResult | None:
         items = bangumi_search_items(query, timeout=timeout)
@@ -286,24 +296,16 @@ class BangumiProvider(MetadataProvider):
             timeout=timeout,
             pages=BANGUMI_DETAIL_PAGES,
         )
-        candidate_items = [item for item in items if item.get("type") == 1]
-        if volume_number is not None:
-            exact_volume_items = [item for item in candidate_items if item_matches_volume(item, volume_number)]
-            if exact_volume_items:
-                candidate_items = exact_volume_items
-
         best: tuple[float, dict] | None = None
-        for item in candidate_items:
+        for item in items:
+            if item.get("type") != 1:
+                continue
             score = score_bangumi_item_for_detail(
                 item,
                 query=query,
                 series_name=series_name,
                 volume_number=volume_number,
             )
-            if volume_number is not None and item_matches_volume(item, volume_number):
-                score = max(score, 0.88)
-                if str(item.get("platform") or "") == "小说":
-                    score = max(score, 0.96)
             if best is None or score > best[0]:
                 best = (score, item)
 

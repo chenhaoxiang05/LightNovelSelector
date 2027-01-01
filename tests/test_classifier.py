@@ -78,6 +78,7 @@ from lightnovel_classifier import (
     try_save_app_settings,
     undo_classification_report,
 )
+from lightnovel_selector.constants import SCAN_CACHE_VERSION
 
 MINIMAL_PNG = (
     b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
@@ -680,7 +681,7 @@ class MovePlanTests(unittest.TestCase):
             cache_path.write_text(
                 json.dumps(
                     {
-                        "version": 1,
+                        "version": SCAN_CACHE_VERSION,
                         "entries": {
                             f"file:{snapshot.device:x}:{snapshot.inode:x}": {
                                 "snapshot": snapshot.to_dict(),
@@ -1968,7 +1969,7 @@ class ApplicationServiceTests(unittest.TestCase):
             self.assertEqual(first_scan["operation"]["state"], "success")
             self.assertEqual(second_scan["operation"]["state"], "success")
             self.assertEqual(second_scan["scan_cache"]["reused_files"], 1)
-            self.assertEqual(second_scan["scan_cache"]["quick_signature_hits"], 1)
+            self.assertEqual(second_scan["scan_cache"]["quick_signature_hits"], 0)
             self.assertEqual(second_scan["scan_cache"]["local_analysis_hits"], 1)
             self.assertIn("复用了 1 个未变化文件的缓存", second_scan["operation"]["message"])
 

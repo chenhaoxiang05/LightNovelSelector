@@ -64,6 +64,7 @@ from .providers import (
 from .report_history import (
     archive_classification_report,
     list_classification_reports,
+    load_classification_report_by_id,
     mark_classification_report_undone,
     resolve_classification_report,
 )
@@ -1091,18 +1092,20 @@ class ApplicationService:
         with self._lock:
             folder = self.folder
             report_path = self._latest_report_locked()
-            apply_running = self.operation["state"] == "running" and self.operation["kind"] == "apply"
+            write_running = self.operation["state"] == "running" and self.operation["kind"] in {"apply", "undo"}
         if folder is None:
             raise FileNotFoundError("请先选择要查看历史的分类目录。")
 
         archive_warning = None
-        if report_path is not None and not apply_running:
+        if report_path is not None and not report_path.is_symlink() and not write_running:
             try:
-                archive_classification_report(report_path)
+                with library_write_lease(folder):
+                    report = read_report_under_lease(report_path, folder)
+                    archive_classification_report(report_path, _report=report)
             except (OSError, RuntimeError, ValueError) as exc:
                 archive_warning = f"最新报告可用，但暂时无法写入历史归档：{exc}"
-        result = list_classification_reports(folder, recover_latest=not apply_running)
-        result["warning"] = archive_warning
+        result = list_classification_reports(folder, recover_latest=not write_running)
+        result["warning"] = result["warning"] or archive_warning
         return result
 
     def report_summary(self, report_id: str | None = None) -> dict[str, Any]:
@@ -1110,16 +1113,14 @@ class ApplicationService:
             folder = self.folder
             report_path = self._latest_report_locked()
             apply_running = self.operation["state"] == "running" and self.operation["kind"] == "apply"
-        if report_id not in {None, "", "latest"}:
+        if report_id and report_id != "latest":
             if folder is None:
                 raise FileNotFoundError("请先选择要查看的分类目录。")
-            report_path = resolve_classification_report(folder, report_id)
-        if report_path is None:
-            raise FileNotFoundError("当前目录没有分类报告。")
-        report = load_classification_report(
-            report_path,
-            recover_pending=not apply_running,
-        )
+            report_path, report = load_classification_report_by_id(folder, report_id, recover_latest=not apply_running)
+        else:
+            if report_path is None:
+                raise FileNotFoundError("当前目录没有分类报告。")
+            report = load_classification_report(report_path, recover_pending=not apply_running)
         summary = report.get("summary")
         items = report.get("items")
         if not isinstance(summary, dict) or not isinstance(items, list):

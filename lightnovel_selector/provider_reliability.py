@@ -4,6 +4,7 @@ import hashlib
 import math
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
@@ -113,7 +114,7 @@ class ProviderReliabilityController:
         self._sleep = sleep
         self._lock = threading.RLock()
         self._states: dict[str, _ProviderRuntimeState] = {}
-        self._negative_cache: dict[tuple[str, str, str], float] = {}
+        self._negative_cache: OrderedDict[tuple[str, str, str], float] = OrderedDict()
 
     @staticmethod
     def _query_key(provider_id: str, operation: str, query: str) -> tuple[str, str, str]:
@@ -174,11 +175,19 @@ class ProviderReliabilityController:
         self.record_success(provider_id)
         if self.policy.negative_cache_seconds <= 0:
             return
-        now = self._monotonic()
         cache_key = self._query_key(provider_id, operation, query)
         with self._lock:
+            now = self._monotonic()
             self._negative_cache[cache_key] = now + self.policy.negative_cache_seconds
-            self._prune_negative_cache_locked(now)
+            self._negative_cache.move_to_end(cache_key)
+            # The common TTL puts the earliest expiry at the front, including after refresh.
+            while self._negative_cache:
+                if (
+                    len(self._negative_cache) <= self.policy.maximum_negative_entries
+                    and next(iter(self._negative_cache.values())) > now
+                ):
+                    break
+                self._negative_cache.popitem(last=False)
 
     def record_failure(self, provider_id: str, error: str) -> None:
         now = self._monotonic()
@@ -220,13 +229,3 @@ class ProviderReliabilityController:
                 cooldown_remaining_seconds=math.ceil(cooldown_remaining),
                 last_error=state.last_error,
             )
-
-    def _prune_negative_cache_locked(self, now: float) -> None:
-        expired = [key for key, expires_at in self._negative_cache.items() if expires_at <= now]
-        for key in expired:
-            self._negative_cache.pop(key, None)
-        overflow = len(self._negative_cache) - self.policy.maximum_negative_entries
-        if overflow <= 0:
-            return
-        for key, _ in sorted(self._negative_cache.items(), key=lambda item: item[1])[:overflow]:
-            self._negative_cache.pop(key, None)

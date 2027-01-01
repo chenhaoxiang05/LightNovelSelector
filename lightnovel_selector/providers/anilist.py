@@ -58,7 +58,7 @@ class AniListProvider(MetadataProvider):
     provider_id = "anilist"
     display_name = "AniList"
     priority = 20
-    cache_version = "2"
+    cache_version = "4"
 
     def resolve_series(self, query: str, *, timeout: float) -> ResolveResult | None:
         best = self._best_match(query, timeout=timeout)
