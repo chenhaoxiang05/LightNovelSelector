@@ -155,8 +155,8 @@ public sealed class PythonSidecarClient : IAsyncDisposable
     public Task<CancelResult> CancelOperationAsync(CancellationToken cancellationToken = default) =>
         CallAsync<CancelResult>("cancel_operation", cancellationToken: cancellationToken);
 
-    public Task<AppSnapshot> StartApplyAsync(CancellationToken cancellationToken = default) =>
-        CallAsync<AppSnapshot>("start_apply", cancellationToken: cancellationToken);
+    public Task<AppSnapshot> StartApplyAsync(int plansRevision, CancellationToken cancellationToken = default) =>
+        CallAsync<AppSnapshot>("start_apply", new { plansRevision }, cancellationToken: cancellationToken);
 
     public Task<AppSnapshot> StartUndoAsync(
         string? reportId = null,

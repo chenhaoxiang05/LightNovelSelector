@@ -44,6 +44,26 @@ class DesktopWorkflowTest(unittest.TestCase):
             time.sleep(0.01)
         self.fail(f"GUI did not reach requested state. {self.app.message.get()}")
 
+    def test_confirmation_cannot_apply_a_changed_preview(self):
+        source = self.library / "青空物语 第1卷.txt"
+        source.write_bytes(b"original")
+        self.app.scan_button.invoke()
+        self.wait_for(lambda: not self.app.apply.instate(["disabled"]))
+
+        def change_while_confirming(*args, **kwargs):
+            self.app.refresh(self.service.edit_plan(0, "更改目标"))
+            return True
+
+        with (
+            patch("linux.app.messagebox.askyesno", side_effect=change_while_confirming),
+            patch("linux.app.messagebox.showerror") as error,
+        ):
+            self.app.apply.invoke()
+        error.assert_called_once()
+        self.assertIn("预览已变化", error.call_args.args[1])
+        self.assertEqual(source.read_bytes(), b"original")
+        self.assertEqual(self.app.plans[0]["series_name"], "更改目标")
+
     @patch("linux.app.PAGE_SIZE", 1)
     def test_filtered_pages_reuse_results_until_preview_changes(self):
         for number in (1, 2, 3):
@@ -99,6 +119,7 @@ class DesktopWorkflowTest(unittest.TestCase):
         with patch("linux.app.messagebox.askyesno", return_value=True) as confirm:
             self.app.apply.invoke()
         self.assertIn("移动 2 个文件", confirm.call_args.args[1])
+        self.assertIn("1 个待移动文件未在本页显示", confirm.call_args.args[1])
         self.wait_for(
             lambda: self.app.state["operation"]["state"] == "success" and self.app.state["operation"]["kind"] == "apply"
         )

@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from lightnovel_selector.application import ApplicationService
 from lightnovel_selector.classification import build_classification_plan, count_plan_statuses
+from lightnovel_selector.constants import REPORT_FILE_NAME
 from lightnovel_selector.corrections import RecognitionCorrectionMemory
 from lightnovel_selector.models import AppSettings, ClassificationPlan
 from lightnovel_selector.scan_cache import PersistentScanCache
@@ -95,6 +96,34 @@ class ApplicationOperationProgressTests(unittest.TestCase):
                     self.assertEqual(edited["counts"]["series"], 1)
                     service.snapshot(plans_revision=edited["plans_revision"])
                     count.assert_called_once()
+
+    def test_apply_only_moves_the_confirmed_revision_even_when_count_is_unchanged(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir) / "library"
+            root.mkdir()
+            source = root / "星之旅 第1卷.txt"
+            source.write_bytes(b"original")
+            with self.configured_service(root, build_classification_plan) as service:
+                service.start_scan()
+                preview = self.wait_for_operation(service)
+                edited = service.edit_plan(0, "新系列")
+                self.assertEqual(preview["counts"]["ready"], edited["counts"]["ready"])
+                self.assertNotEqual(preview["plans"][0]["target_path"], edited["plans"][0]["target_path"])
+
+                with self.assertRaisesRegex(RuntimeError, "预览已变化"):
+                    service.start_apply(expected_plans_revision=preview["plans_revision"])
+                self.assertEqual(service.snapshot()["operation"], edited["operation"])
+                self.assertEqual(list(root.iterdir()), [source])
+                self.assertEqual(source.read_bytes(), b"original")
+
+                service.start_apply(expected_plans_revision=edited["plans_revision"])
+                self.assertEqual(self.wait_for_operation(service)["operation"]["state"], "success")
+                self.assertFalse(source.exists())
+                self.assertEqual(Path(edited["plans"][0]["target_path"]).read_bytes(), b"original")
+                self.assertTrue((root / REPORT_FILE_NAME).is_file())
+                service.start_undo()
+                self.assertEqual(self.wait_for_operation(service)["operation"]["state"], "success")
+                self.assertEqual(source.read_bytes(), b"original")
 
     def test_cancelled_scan_preserves_partial_progress(self) -> None:
         started = threading.Event()

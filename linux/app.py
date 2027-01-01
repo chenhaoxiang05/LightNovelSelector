@@ -342,16 +342,20 @@ class LibraryWindow:
     def confirm_apply(self):
         if self.apply.instate(["disabled"]):
             return
+        revision = self.revision
         counts = self.state["counts"]
+        visible = sum(self.plans[int(key)]["will_move"] for key in self.tree.get_children())
+        hidden = self.movable - visible
+        warning = f"其中 {hidden} 个待移动文件未在本页显示。" if hidden else ""
         if messagebox.askyesno(
             "确认整理全部预览",
             f"{self.folder.get()}\n\n将按完整预览移动 {self.movable} 个文件，"
-            f"其余 {counts['total'] - self.movable} 个跳过。搜索、筛选和分页仅影响显示。"
+            f"其余 {counts['total'] - self.movable} 个跳过。{warning}搜索、筛选和分页仅影响显示。"
             "\n\n执行后可在整理历史中撤销。",
             parent=self.root,
             default="no",
         ):
-            self.run(self.service.start_apply)
+            self.run(self.service.start_apply, expected_plans_revision=revision)
 
     def open_history(self):
         if not self.history.instate(["disabled"]):
